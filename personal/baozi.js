@@ -5,7 +5,7 @@ class Baozi extends ComicSource {
   // 唯一标识符
   key = "baozi";
 
-  version = "1.1.7";
+  version = "1.1.8";
 
   minAppVersion = "1.0.0";
 
@@ -33,7 +33,7 @@ class Baozi extends ComicSource {
         { value: "twmanga.com" },
         { value: "dinnerku.com" },
       ],
-      default: "bzmgcn.com",
+      default: "kukuc.co",
     },
     cdn_domains: {
       title: "图片资源站域名",
@@ -44,12 +44,12 @@ class Baozi extends ComicSource {
         { value: "asgb-a3.bzcdn.net" },
         { value: "as.baozimh.com" },
         { value: "s1.baozicdn.com" },
-        { value: "", text: "默认" },
+        { value: "", text: "默认（使用网页原始地址）" },
       ],
       default: "",
     },
     image_quality: {
-      title: "图片质量",
+      title: "图片质量（仅自选资源站）",
       type: "select",
       options: [
         {
@@ -435,36 +435,34 @@ class Baozi extends ComicSource {
         .querySelector("p.comics-detail__desc")
         ?.text.trim() || "";
       let chapters = new Map();
-      let i = 0;
-      for (let c of document.querySelectorAll(
-        "div#chapter-items > div.comics-chapters > a > div > span"
-      )) {
-        chapters.set(i.toString(), c.text.trim());
-        i++;
-      }
-      for (let c of document.querySelectorAll(
-        "div#chapters_other_list > div.comics-chapters > a > div > span"
-      )) {
-        chapters.set(i.toString(), c.text.trim());
-        i++;
-      }
-      if (i === 0) {
-        // 将倒序的最新章节反转
-        const spans = Array.from(
-          document.querySelectorAll("div.comics-chapters > a > div > span")
-        ).reverse();
-        for (let c of spans) {
-          chapters.set(i.toString(), c.text.trim());
-          i++;
+      const addChapter = (link) => {
+        const href = link.attributes["href"] || "";
+        const section = href.match(/[?&]section_slot=(\d+)(?:&|#|$)/);
+        const chapter = href.match(/[?&]chapter_slot=(\d+)(?:&|#|$)/);
+        const chapterTitle = link.querySelector("div > span")?.text.trim();
+        if (section && chapter && chapterTitle) {
+          const epId = section[1] === "0" ? chapter[1] : `${section[1]}_${chapter[1]}`;
+          chapters.set(epId, chapterTitle);
         }
+      };
+      for (const selector of ["#chapter-items", "#chapters_other_list"]) {
+        document.querySelectorAll(`${selector} > div.comics-chapters > a[href]`)
+          .forEach(addChapter);
+      }
+      if (chapters.size === 0) {
+        document.querySelectorAll("div.comics-chapters > a[href]")
+          .reverse().forEach(addChapter);
+      }
+      if (chapters.size === 0) {
+        throw new Error("包子漫画详情页缺少可识别的章节链接");
       }
       let recommend = [];
       for (let c of document.querySelectorAll("div.recommend--item")) {
         if (c.querySelectorAll("div.tag-comic").length > 0) {
-          let title = c.querySelector("span").text.trim();
-          let cover = c.querySelector("amp-img").attributes["src"];
-          let url = c.querySelector("a").attributes["href"];
-          let id = url.split("/").pop();
+          let title = c.querySelector("span")?.text.trim();
+          let cover = c.querySelector("amp-img")?.attributes["src"] || "";
+          let id = c.querySelector("a[href*='/comic/']")?.attributes["href"].split("/").pop();
+          if (!id || !title) continue;
           recommend.push({
             id: id,
             title: title,
@@ -492,33 +490,62 @@ class Baozi extends ComicSource {
       });
     },
     loadEp: async (comicId, epId) => {
-      const images = [];
-
-      const currentPageUrl = `${this.baseUrl}/comic/chapter/${comicId}/0_${epId}.html`;
-
-      const res = await Network.get(currentPageUrl);
-      if (res.status !== 200) {
-        throw `Invalid status code: ${res.status}`;
+      if (epId == null || !/^(?:\d+_)?\d+$/.test(epId)) {
+        throw new Error("包子漫画缺少有效的章节 ID，请从详情页重新选择章节");
       }
 
-      const doc = new HtmlDocument(res.body);
+      const images = new Set();
+      const baseUrl = this.baseUrl;
+      const slot = String(epId).includes("_") ? epId : `0_${epId}`;
+      const chapterPath = `/comic/chapter/${encodeURIComponent(comicId)}/${slot}`;
+      const cdn = this.loadSetting("cdn_domains");
+      const quality = this.loadSetting("image_quality");
+      let pagePath = `${chapterPath}.html`;
+      const visited = new Set();
 
-      const imageNodes = doc.querySelectorAll(".comic-contain .comic-contain__item");
-      imageNodes.forEach((imgNode) => {
-        let imgUrl = imgNode.attributes["data-src"] || imgNode.attributes["src"];
-        if (imgUrl) {
-          const match = imgUrl.match(/^(https?:\/\/)?([^/\s:]+)(:\d+)?(\/[a-z]comic\/.*)/);
-          if (match) {
-            const domain = this.loadSetting("cdn_domains") === "" ? match[2] : this.loadSetting("cdn_domains");
-            imgUrl = `${match[1]}${domain}${this.loadSetting("image_quality")}${match[4]}`;
-          }
-          images.push(imgUrl);
+      while (pagePath) {
+        if (visited.has(pagePath) || visited.size >= 100) {
+          throw new Error("包子漫画章节分页异常");
         }
-      });
-      if (!images.length) {
-        throw new Error("包子漫画章节图片解析失败，请检查站点是否可访问");
+        visited.add(pagePath);
+        const pageUrl = baseUrl + pagePath;
+        const res = await Network.get(pageUrl);
+        if (res.status !== 200) {
+          throw new Error(`包子漫画章节网页 HTTP ${res.status}：${pageUrl}`);
+        }
+
+        const doc = new HtmlDocument(res.body);
+        const pageImages = [];
+        let nextHref;
+        try {
+          for (const node of doc.querySelectorAll(".comic-contain .comic-contain__item")) {
+            const attrs = node.attributes;
+            let image = (attrs["data-src"] || attrs["src"] || "").trim();
+            if (!image) continue;
+            if (image.startsWith("//")) image = `https:${image}`;
+            else if (image.startsWith("/")) image = baseUrl + image;
+            if (cdn) {
+              image = image.replace(/^https?:\/\/[^/]+(?:\/w640)?(\/[a-z]comic\/.*)$/, `https://${cdn}${quality}$1`);
+            }
+            pageImages.push(image);
+          }
+          nextHref = doc.querySelector("a#next-chapter[href]")?.attributes["href"];
+        } finally {
+          doc.dispose();
+        }
+        if (!pageImages.length) {
+          throw new Error(`包子漫画章节图片解析失败：${pageUrl}`);
+        }
+        for (const image of pageImages) images.add(image);
+
+        // 同一话的续页是 0_0_2.html，下一话是 0_1.html。
+        const nextPath = (nextHref || "").replace(/^(?:https?:)?\/\/[^/]+/i, "");
+        const suffix = nextPath.slice(chapterPath.length);
+        pagePath = nextPath.startsWith(chapterPath) && /^_\d+\.html$/.test(suffix)
+          ? nextPath
+          : null;
       }
-      return { images: images };
+      return { images: [...images] };
     },
   };
 }
