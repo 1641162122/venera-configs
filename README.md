@@ -1,7 +1,7 @@
 # venera-configs
 
 Configuration file repository for venera
-
+https://cdn.jsdelivr.net/gh/1641162122/venera-configs@personal-sources/personal/index.json
 ## Create a new configuration
 
 1. Download `_template_.js`, `_venera_.js`, put them in the same directory
