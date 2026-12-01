@@ -63,12 +63,6 @@
     "description": "Forum login and comments are supported."
   },
   {
-    "name": "爱看漫",
-    "fileName": "ikmmh.js",
-    "key": "ikmmh",
-    "version": "1.0.6"
-  },
-  {
     "name": "少年ジャンプ＋",
     "fileName": "shonen_jump_plus.js",
     "key": "shonen_jump_plus",
